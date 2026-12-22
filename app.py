@@ -8,9 +8,14 @@ import streamlit.components.v1 as components
 st.set_page_config(page_title="Read With Me", page_icon="📖")
 st.title("📖 Read With Me")
 
-text = st.text_area("Story (a grown-up can paste any short text)",
-                    "The little red hen found some seeds. She wanted to plant them. "
-                    "Who will help me? asked the hen.", max_chars=3000)
+STORIES = {
+    "Level 1: s a t p i n": "Pat sat. Nan sat in a pan. Pat it, Nan. Tap the tin.",
+    "Level 2: add m d": "Sam sat. Dad sat. Dad and Sam sip. Sam did a dip.",
+    "Level 3: add g o": "Tom and Sam sit on a mat. A dog sat on top. Tom pats the dog. Sam got a mop.",
+    "My own story": "",
+}
+level = st.selectbox("Choose a story", list(STORIES))
+text = st.text_area("Story (a grown-up can paste or change it)", STORIES[level], max_chars=3000)
 
 splitter = pyphen.Pyphen(lang="en_US")
 sentences = [[{"w": w, "parts": re.sub(r"[A-Za-z]+", lambda m: splitter.inserted(m[0], "·"), w)}
