@@ -28,6 +28,13 @@ button{font:inherit;cursor:pointer;border-radius:8px;border:2px solid #2f6f68;ba
 #line button{border:0;background:none;padding:0 4px;letter-spacing:inherit}
 #line button.on{background:#ffe27a}
 nav button{font-size:16px;padding:8px 12px;margin:4px}
+
+button{box-shadow:0 6px 0 #2f6f68,0 10px 14px #0003;transform:translateY(0);transition:transform .1s,box-shadow .1s}
+button:active{transform:translateY(5px);box-shadow:0 1px 0 #2f6f68,0 2px 4px #0003}
+@keyframes flip{from{transform:perspective(600px) rotateX(-90deg);opacity:0}to{transform:perspective(600px) rotateX(0);opacity:1}}
+#line button{background:#fff;border:2px solid #2f6f68;padding:0 10px;margin:6px 2px;animation:flip .5s backwards}
+#line button.on{background:#ffe27a}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 <div id="line"></div>
 <nav>
