@@ -1,27 +1,16 @@
 import json
-import time
-from pathlib import Path
+import os
+import tempfile
 
 import cv2
 import mediapipe as mp
 import numpy as np
 import streamlit as st
 
-DATA = Path("samples.json")  # lip coordinates only, never video
 WORDS = {"water": "💧", "toilet": "🚽", "hurt": "🤕", "help": "🙋", "food": "🍎", "sleep": "😴"}
-SECONDS, STEPS, NEEDED = 2.5, 30, 5
+STEPS, NEEDED, TYPES = 30, 5, ["mp4", "mov", "webm"]
 FaceMesh = mp.solutions.face_mesh
 LIPS = sorted({i for edge in FaceMesh.FACEMESH_LIPS for i in edge})
-
-
-def load():
-    return json.loads(DATA.read_text()) if DATA.exists() else {}
-
-
-def save(word, seq):
-    data = load()
-    data.setdefault(word, []).append(seq.tolist())
-    DATA.write_text(json.dumps(data))
 
 
 def normalise(lm, w, h):
@@ -46,36 +35,25 @@ def tidy(frames):
     return np.array([np.interp(new, old, col) for col in a.T]).T
 
 
-def record():
-    screen, note = st.empty(), st.empty()
-    cam = cv2.VideoCapture(0)
-    if not cam.isOpened():
-        st.error("No camera found. Close other apps using it and try again.")
-        return None
+def read_video(upload):
+    with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(upload.name)[1]) as f:
+        f.write(upload.getvalue())
     frames = []
     try:
+        cam = cv2.VideoCapture(f.name)
         with FaceMesh.FaceMesh(max_num_faces=1, refine_landmarks=True) as mesh:
-            for label, length, keep in [("Get ready…", 1.5, False), ("🟢 Say it now!", SECONDS, True)]:
-                note.subheader(label)
-                end = time.time() + length
-                while time.time() < end:
-                    ok, img = cam.read()
-                    if not ok:
-                        break
-                    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-                    screen.image(cv2.flip(rgb, 1), width=420)
-                    found = mesh.process(rgb).multi_face_landmarks
-                    if keep and found:
-                        h, w = img.shape[:2]
-                        frames.append(normalise(found[0].landmark, w, h))
-    finally:
+            for _ in range(150):  # about 5 seconds
+                ok, img = cam.read()
+                if not ok:
+                    break
+                found = mesh.process(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)).multi_face_landmarks
+                if found:
+                    h, w = img.shape[:2]
+                    frames.append(normalise(found[0].landmark, w, h))
         cam.release()
-    screen.empty()
-    note.empty()
-    seq = tidy(frames) if len(frames) >= 15 else None
-    if seq is None:
-        st.warning("I couldn't see the mouth moving. Face the camera in good light and try again.")
-    return seq
+    finally:
+        os.remove(f.name)  # the video is not kept
+    return tidy(frames) if len(frames) >= 15 else None
 
 
 def dtw(a, b):
@@ -90,70 +68,67 @@ def dtw(a, b):
 
 
 def rank(seq, data):
-    scores = {}
-    for word, samples in data.items():
-        d = sorted(dtw(seq, np.array(s)) for s in samples)
-        scores[word] = np.mean(d[:3])
+    scores = {w: np.mean(sorted(dtw(seq, np.array(s)) for s in v)[:3]) for w, v in data.items()}
     return sorted(scores, key=scores.get)
+
+
+def label(w):
+    return f"{WORDS[w]} {w}"
 
 
 st.set_page_config(page_title="My Words", page_icon="👄")
 st.title("👄 My Words")
-if not st.checkbox("I am the parent or guardian (or have their consent) to record this child's lip movements."):
+if not st.checkbox("I am the parent or guardian (or have their consent). I agree to send short videos "
+                   "of the child to this app's server for processing."):
     st.stop()
 
-data = load()
-play, teach, check = st.tabs(["Say a word", "Teach a word", "Grown-up check"])
+data = st.session_state.setdefault("data", {})  # private to this visit
+teach, play, grown = st.tabs(["1. Teach words", "2. Say a word", "Grown-ups"])
+
+with grown:
+    saved = st.file_uploader("Load earlier recordings", type="json")
+    if saved and st.button("Load"):
+        data.clear()
+        data.update(json.load(saved))
+        st.success("Loaded.")
+    if st.button("Delete all recordings"):
+        data.clear()
+        st.session_state.pop("guess", None)
 
 with teach:
-    word = st.selectbox("Word", list(WORDS), format_func=lambda x: f"{WORDS[x]} {x}")
-    count = st.empty()
-    if st.button("Record this word"):
-        seq = record()
-        if seq is not None:
-            save(word, seq)
-            data = load()
-            st.success("Saved. Great job!")
-    count.write(f"{len(data.get(word, []))} of {NEEDED} recordings")
+    word = st.selectbox("Word", list(WORDS), format_func=label)
+    with st.form("teach", clear_on_submit=True):
+        clips = st.file_uploader("Add 2 to 3 second videos, saying the word once in each",
+                                 type=TYPES, accept_multiple_files=True)
+        if st.form_submit_button("Save videos") and clips:
+            good = 0
+            with st.spinner("Reading lips…"):
+                for clip in clips:
+                    seq = read_video(clip)
+                    if seq is not None:
+                        data.setdefault(word, []).append(seq.tolist())
+                        good += 1
+            st.write(f"Saved {good} of {len(clips)}. Unsaved videos had no clear face or mouth movement.")
+    for w, v in data.items():
+        st.write(f"{label(w)}: {len(v)} recordings")
 
 with play:
-    ready = {w: s for w, s in data.items() if len(s) >= NEEDED}
+    ready = {w: v for w, v in data.items() if len(v) >= NEEDED}
     if len(ready) < 2:
         st.info(f"Teach at least 2 words, {NEEDED} times each, to start.")
     else:
-        if st.button("Start", type="primary"):
-            seq = record()
-            st.session_state.guess = None if seq is None else rank(seq, ready)[:3]
+        with st.form("say", clear_on_submit=True):
+            clip = st.file_uploader("Video of the child saying one word", type=TYPES)
+            if st.form_submit_button("Guess the word") and clip:
+                seq = read_video(clip)
+                st.session_state.guess = None if seq is None else rank(seq, ready)[:3]
+                if seq is None:
+                    st.warning("I couldn't see the mouth moving. Try again in good light.")
         if st.session_state.get("guess"):
             st.subheader("Which one did you say?")
-            for col, w in zip(st.columns(3), st.session_state.guess):
-                if col.button(f"{WORDS[w]} {w}", use_container_width=True):
-                    st.session_state.chosen = w
-                    st.session_state.guess = None
-                    st.rerun()
-            if st.button("None of these"):
-                st.session_state.guess = None
-                st.rerun()
-        if st.session_state.get("chosen"):
-            w = st.session_state.chosen
-            st.markdown(f"# {WORDS[w]} {w}")
+            choice = st.radio("Pick one", st.session_state.guess, format_func=label, index=None)
+            if choice:
+                st.markdown(f"# {label(choice)}")
 
-with check:
-    st.write("Tests each recording against all the others to estimate accuracy.")
-    if st.button("Run check"):
-        hits, top3, total = 0, 0, 0
-        for w, samples in data.items():
-            for i, s in enumerate(samples):
-                rest = {k: [x for j, x in enumerate(v) if not (k == w and j == i)] for k, v in data.items()}
-                order = rank(np.array(s), {k: v for k, v in rest.items() if v})
-                hits += order[0] == w
-                top3 += w in order[:3]
-                total += 1
-        if len(data) < 2 or total < 4:
-            st.info("Record at least 2 words, twice each, first.")
-        else:
-            st.write(f"First guess right: {hits}/{total}. In the top three: {top3}/{total}.")
-    if st.button("Delete all recordings"):
-        DATA.unlink(missing_ok=True)
-        st.session_state.clear()
-        st.rerun()
+with grown:
+    st.download_button("Save recordings to this device", json.dumps(data), "samples.json")
